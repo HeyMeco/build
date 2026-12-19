@@ -1,0 +1,150 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cunyuan Liu <cunyuan.liu@cixtech.com>
+Date: Fri, 18 Dec 2026 19:32:42 +0800
+Subject: drm/panthor: Support disabling system cache allocation
+
+On some SoCs, the display controller or other devices cannot access the
+system-level cache (SLC). When the GPU renders into buffers shared with
+these devices, GPU accesses must not allocate into the SLC, while still
+using the GPU L2 cache.
+
+Add a sysc_never_alloc flag to struct panthor_soc_data. SYSC_ALLOC
+registers are available from GPU architecture 11.0.3 onwards; since this
+implementation configures them before L2 power-on in
+panthor_gpu_l2_power_on(), it currently supports architecture 11.0.3 to
+13.x. When sysc_never_alloc is set, program all SYSC_ALLOC registers
+to NEVER_ALLOC for both reads and writes.
+
+Signed-off-by: Cunyuan Liu <cunyuan.liu@cixtech.com>
+Reviewed-by: Liviu Dudau <liviu.dudau@arm.com>
+Signed-off-by: Liviu Dudau <liviu.dudau@arm.com>
+Link: https://patch.msgid.link/20261218113245.3008548-3-cunyuan.liu@cixtech.com
+(cherry picked from commit a42a627bf651c5dc7d3f998d721e79035b2be484)
+---
+ drivers/gpu/drm/panthor/panthor_device.h   |  6 +++
+ drivers/gpu/drm/panthor/panthor_gpu.c      | 15 ++++++
+ drivers/gpu/drm/panthor/panthor_gpu_regs.h | 12 +++++
+ drivers/gpu/drm/panthor/panthor_hw.h       | 24 ++++++++++
+ 4 files changed, 57 insertions(+)
+
+diff --git a/drivers/gpu/drm/panthor/panthor_device.h b/drivers/gpu/drm/panthor/panthor_device.h
+index 111111111111..222222222222 100644
+--- a/drivers/gpu/drm/panthor/panthor_device.h
++++ b/drivers/gpu/drm/panthor/panthor_device.h
+@@ -48,6 +48,12 @@ struct panthor_soc_data {
+ 
+ 	/** @devfreq_disabled: True if devfreq is handled external to Panthor */
+ 	bool devfreq_disabled;
++
++	/**
++	 * @sysc_never_alloc: True if GPU accesses must not allocate into the
++	 * system-level cache.
++	 */
++	bool sysc_never_alloc;
+ };
+ 
+ /**
+diff --git a/drivers/gpu/drm/panthor/panthor_gpu.c b/drivers/gpu/drm/panthor/panthor_gpu.c
+index 111111111111..222222222222 100644
+--- a/drivers/gpu/drm/panthor/panthor_gpu.c
++++ b/drivers/gpu/drm/panthor/panthor_gpu.c
+@@ -12,6 +12,7 @@
+ #include <linux/iopoll.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
++#include <linux/wordpart.h>
+ 
+ #include <drm/drm_drv.h>
+ #include <drm/drm_managed.h>
+@@ -63,6 +64,19 @@ static void panthor_gpu_coherency_set(struct panthor_device *ptdev)
+ 		  ptdev->gpu_info.selected_coherency);
+ }
+ 
++static void panthor_gpu_sysc_alloc_set(struct panthor_device *ptdev)
++{
++	u32 val = REPEAT_BYTE_U32(GPU_SYSC_ALLOC_POLICY(GPU_SYSC_ALLOC_NEVER_ALLOC,
++							GPU_SYSC_ALLOC_NEVER_ALLOC));
++	unsigned int i;
++
++	if (!panthor_hw_sysc_never_alloc(ptdev))
++		return;
++
++	for (i = 0; i < GPU_SYSC_ALLOC_COUNT; i++)
++		gpu_write(ptdev->gpu->iomem, GPU_SYSC_ALLOC(i), val);
++}
++
+ static void panthor_gpu_l2_config_set(struct panthor_device *ptdev)
+ {
+ 	struct panthor_gpu *gpu = ptdev->gpu;
+@@ -313,6 +327,7 @@ int panthor_gpu_l2_power_on(struct panthor_device *ptdev)
+ 	/* Set the desired coherency mode and L2 config before the power up of L2 */
+ 	panthor_gpu_coherency_set(ptdev);
+ 	panthor_gpu_l2_config_set(ptdev);
++	panthor_gpu_sysc_alloc_set(ptdev);
+ 
+ 	return panthor_gpu_power_on(ptdev, L2, 1, 20000);
+ }
+diff --git a/drivers/gpu/drm/panthor/panthor_gpu_regs.h b/drivers/gpu/drm/panthor/panthor_gpu_regs.h
+index 111111111111..222222222222 100644
+--- a/drivers/gpu/drm/panthor/panthor_gpu_regs.h
++++ b/drivers/gpu/drm/panthor/panthor_gpu_regs.h
+@@ -4,6 +4,9 @@
+ #ifndef __PANTHOR_GPU_REGS_H__
+ #define __PANTHOR_GPU_REGS_H__
+ 
++#include <linux/bitfield.h>
++#include <linux/bits.h>
++
+ #define GPU_CONTROL_BASE				0x0
+ 
+ #define GPU_ID						0x0
+@@ -116,4 +119,13 @@
+ #define   GPU_COHERENCY_ACE				1
+ #define   GPU_COHERENCY_NONE				31
+ 
++#define GPU_SYSC_ALLOC_COUNT				8
++#define GPU_SYSC_ALLOC(n)				(0x340 + ((n) * 4))
++#define   GPU_SYSC_ALLOC_READ_POLICY			GENMASK(3, 0)
++#define   GPU_SYSC_ALLOC_WRITE_POLICY			GENMASK(7, 4)
++#define   GPU_SYSC_ALLOC_POLICY(read, write) \
++	(FIELD_PREP(GPU_SYSC_ALLOC_READ_POLICY, (read)) | \
++	 FIELD_PREP(GPU_SYSC_ALLOC_WRITE_POLICY, (write)))
++#define   GPU_SYSC_ALLOC_NEVER_ALLOC			2
++
+ #endif /* __PANTHOR_GPU_REGS_H__ */
+diff --git a/drivers/gpu/drm/panthor/panthor_hw.h b/drivers/gpu/drm/panthor/panthor_hw.h
+index 111111111111..222222222222 100644
+--- a/drivers/gpu/drm/panthor/panthor_hw.h
++++ b/drivers/gpu/drm/panthor/panthor_hw.h
+@@ -71,4 +71,28 @@ static inline bool panthor_hw_is_devfreq_disabled(struct panthor_device *ptdev)
+ 	return data->devfreq_disabled;
+ }
+ 
++static inline bool panthor_hw_has_sysc_alloc(struct panthor_device *ptdev)
++{
++	u32 gpu_id = ptdev->gpu_info.gpu_id;
++	u32 arch_major = GPU_ARCH_MAJOR(gpu_id);
++
++	/*
++	 * SYSC_ALLOC is available from arch 11.0.3 onwards, and is currently
++	 * only programmed by panthor_gpu_l2_power_on() (arch < 14).
++	 */
++	return (arch_major >= 12 && arch_major < 14) ||
++	       (arch_major == 11 &&
++		(GPU_ARCH_MINOR(gpu_id) > 0 || GPU_ARCH_REV(gpu_id) >= 3));
++}
++
++static inline bool panthor_hw_sysc_never_alloc(struct panthor_device *ptdev)
++{
++	const struct panthor_soc_data *data = ptdev->soc_data;
++
++	if (!data || !data->sysc_never_alloc)
++		return false;
++
++	return panthor_hw_has_sysc_alloc(ptdev);
++}
++
+ #endif /* __PANTHOR_HW_H__ */
+-- 
+Armbian
+

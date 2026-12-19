@@ -46,7 +46,7 @@ index 111111111111..222222222222 100644
  
  #include <drm/drm_managed.h>
  #include <drm/drm_print.h>
-@@ -23,6 +25,20 @@ struct panthor_devfreq {
+@@ -24,6 +26,20 @@ struct panthor_devfreq {
  	/** @gov_data: Governor data. */
  	struct devfreq_simple_ondemand_data gov_data;
  
@@ -67,7 +67,7 @@ index 111111111111..222222222222 100644
  	/** @busy_time: Busy time. */
  	ktime_t busy_time;
  
-@@ -60,18 +76,38 @@ static void panthor_devfreq_update_utilization(struct panthor_devfreq *pdevfreq)
+@@ -61,18 +77,38 @@ static void panthor_devfreq_update_utilization(struct panthor_devfreq *pdevfreq)
  	pdevfreq->time_last_update = now;
  }
  
@@ -107,7 +107,7 @@ index 111111111111..222222222222 100644
  
  	return err;
  }
-@@ -90,7 +126,7 @@ static int panthor_devfreq_get_dev_status(struct device *dev,
+@@ -91,7 +127,7 @@ static int panthor_devfreq_get_dev_status(struct device *dev,
  	struct panthor_devfreq *pdevfreq = ptdev->devfreq;
  	unsigned long irqflags;
  
@@ -116,7 +116,7 @@ index 111111111111..222222222222 100644
  
  	spin_lock_irqsave(&pdevfreq->lock, irqflags);
  
-@@ -116,6 +152,14 @@ static int panthor_devfreq_get_dev_status(struct device *dev,
+@@ -117,6 +153,14 @@ static int panthor_devfreq_get_dev_status(struct device *dev,
  static int panthor_devfreq_get_cur_freq(struct device *dev, unsigned long *freq)
  {
  	struct panthor_device *ptdev = dev_get_drvdata(dev);
@@ -131,7 +131,7 @@ index 111111111111..222222222222 100644
  
  	*freq = clk_get_rate(ptdev->clks.core);
  
-@@ -130,6 +174,109 @@ static struct devfreq_dev_profile panthor_devfreq_profile = {
+@@ -131,6 +175,109 @@ static struct devfreq_dev_profile panthor_devfreq_profile = {
  	.get_cur_freq = panthor_devfreq_get_cur_freq,
  };
  
@@ -241,9 +241,9 @@ index 111111111111..222222222222 100644
  int panthor_devfreq_init(struct panthor_device *ptdev)
  {
  	/* There's actually 2 regulators (mali and sram), but the OPP core only
-@@ -154,6 +301,26 @@ int panthor_devfreq_init(struct panthor_device *ptdev)
- 
- 	ptdev->devfreq = pdevfreq;
+@@ -158,6 +305,26 @@ int panthor_devfreq_init(struct panthor_device *ptdev)
+ 	if (panthor_hw_is_devfreq_disabled(ptdev))
+ 		return 0;
  
 +	/*
 +	 * On platforms with a named "perf" power domain (SCMI DVFS), the
@@ -268,7 +268,7 @@ index 111111111111..222222222222 100644
  	/*
  	 * The power domain associated with the GPU may have already added an
  	 * OPP table, complete with OPPs, as part of the platform bus
-@@ -221,13 +388,23 @@ int panthor_devfreq_init(struct panthor_device *ptdev)
+@@ -225,13 +392,23 @@ int panthor_devfreq_init(struct panthor_device *ptdev)
  	panthor_devfreq_profile.initial_freq = cur_freq;
  
  	/*

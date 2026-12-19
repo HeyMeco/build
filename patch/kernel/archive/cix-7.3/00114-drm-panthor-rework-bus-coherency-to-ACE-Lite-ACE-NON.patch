@@ -50,10 +50,10 @@ index 111111111111..222222222222 100644
 +	PANTHOR_COHERENCY_NONE = 31,
 +};
 +
+ struct reset_control;
+ 
  struct panthor_csf;
- struct panthor_csf_ctx;
- struct panthor_device;
-@@ -159,8 +180,8 @@ struct panthor_device {
+@@ -170,8 +191,8 @@ struct panthor_device {
  		struct clk *coregroup;
  	} clks;
  
@@ -81,7 +81,7 @@ diff --git a/drivers/gpu/drm/panthor/panthor_gpu.c b/drivers/gpu/drm/panthor/pan
 index 111111111111..222222222222 100644
 --- a/drivers/gpu/drm/panthor/panthor_gpu.c
 +++ b/drivers/gpu/drm/panthor/panthor_gpu.c
-@@ -19,6 +19,7 @@
+@@ -20,6 +20,7 @@
  
  #include "panthor_device.h"
  #include "panthor_gpu.h"
@@ -89,7 +89,7 @@ index 111111111111..222222222222 100644
  #include "panthor_gpu_regs.h"
  #include "panthor_hw.h"
  
-@@ -59,8 +60,16 @@ struct panthor_gpu {
+@@ -60,8 +61,16 @@ struct panthor_gpu {
  
  static void panthor_gpu_coherency_set(struct panthor_device *ptdev)
  {
@@ -107,8 +107,8 @@ index 111111111111..222222222222 100644
 +	gpu_write(ptdev->gpu->iomem, GPU_COHERENCY_PROTOCOL, val);
  }
  
- static void panthor_gpu_l2_config_set(struct panthor_device *ptdev)
-@@ -485,23 +494,32 @@ int panthor_gpu_coherency_init(struct panthor_device *ptdev)
+ static void panthor_gpu_sysc_alloc_set(struct panthor_device *ptdev)
+@@ -500,23 +509,32 @@ int panthor_gpu_coherency_init(struct panthor_device *ptdev)
  	BUILD_BUG_ON(GPU_COHERENCY_NONE != DRM_PANTHOR_GPU_COHERENCY_NONE);
  	BUILD_BUG_ON(GPU_COHERENCY_ACE_LITE != DRM_PANTHOR_GPU_COHERENCY_ACE_LITE);
  	BUILD_BUG_ON(GPU_COHERENCY_ACE != DRM_PANTHOR_GPU_COHERENCY_ACE);
@@ -158,13 +158,14 @@ diff --git a/drivers/gpu/drm/panthor/panthor_gpu_regs.h b/drivers/gpu/drm/pantho
 index 111111111111..222222222222 100644
 --- a/drivers/gpu/drm/panthor/panthor_gpu_regs.h
 +++ b/drivers/gpu/drm/panthor/panthor_gpu_regs.h
-@@ -115,5 +115,6 @@
+@@ -118,6 +118,7 @@
  #define   GPU_COHERENCY_ACE_LITE			0
  #define   GPU_COHERENCY_ACE				1
  #define   GPU_COHERENCY_NONE				31
 +#define   GPU_COHERENCY_SHAREABLE_CACHE			BIT(5)
  
- #endif /* __PANTHOR_GPU_REGS_H__ */
+ #define GPU_SYSC_ALLOC_COUNT				8
+ #define GPU_SYSC_ALLOC(n)				(0x340 + ((n) * 4))
 diff --git a/drivers/gpu/drm/panthor/panthor_mmu.c b/drivers/gpu/drm/panthor/panthor_mmu.c
 index 111111111111..222222222222 100644
 --- a/drivers/gpu/drm/panthor/panthor_mmu.c
@@ -224,7 +225,7 @@ index 111111111111..222222222222 100644
  				out_attr |= AS_MEMATTR_AARCH64_SH_MIDGARD_INNER;
  			else
  				out_attr |= AS_MEMATTR_AARCH64_SH_CPU_INNER;
-@@ -2906,7 +2915,7 @@ panthor_vm_create(struct panthor_device *ptdev, bool for_mcu,
+@@ -2948,7 +2957,7 @@ panthor_vm_create(struct panthor_device *ptdev, bool for_mcu,
  		.pgsize_bitmap	= ptdev->mmu_info.page_size_bitmap,
  		.ias		= va_bits,
  		.oas		= pa_bits,
@@ -233,7 +234,7 @@ index 111111111111..222222222222 100644
  		.tlb		= &mmu_tlb_ops,
  		.iommu_dev	= ptdev->base.dev,
  		.alloc		= alloc_pt,
-@@ -2929,7 +2938,8 @@ panthor_vm_create(struct panthor_device *ptdev, bool for_mcu,
+@@ -2971,7 +2980,8 @@ panthor_vm_create(struct panthor_device *ptdev, bool for_mcu,
  		goto err_sched_fini;
  
  	mair = io_pgtable_ops_to_pgtable(vm->pgtbl_ops)->cfg.arm_lpae_s1_cfg.mair;

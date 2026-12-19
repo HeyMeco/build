@@ -15,15 +15,15 @@ Bring the driver up on the Sky1 SoC when probed via ACPI:
 Co-Authored-By: Claude <noreply@anthropic.com>
 ---
  drivers/gpu/drm/panthor/Makefile         |   3 +-
- drivers/gpu/drm/panthor/panthor_device.c | 113 +++++-
- drivers/gpu/drm/panthor/panthor_device.h |   9 +
+ drivers/gpu/drm/panthor/panthor_device.c | 116 ++++++-
+ drivers/gpu/drm/panthor/panthor_device.h |   6 +
  drivers/gpu/drm/panthor/panthor_drv.c    |  14 +-
  drivers/gpu/drm/panthor/panthor_fw.c     |   5 +-
  drivers/gpu/drm/panthor/panthor_gpu.c    |   5 +-
  drivers/gpu/drm/panthor/panthor_mmu.c    |   5 +-
- drivers/gpu/drm/panthor/panthor_sky1.c   | 182 ++++++++++
- drivers/gpu/drm/panthor/panthor_sky1.h   |  40 ++
- 9 files changed, 351 insertions(+), 25 deletions(-)
+ drivers/gpu/drm/panthor/panthor_sky1.c   | 170 ++++++++++
+ drivers/gpu/drm/panthor/panthor_sky1.h   |  34 ++
+ 9 files changed, 332 insertions(+), 26 deletions(-)
 
 diff --git a/drivers/gpu/drm/panthor/Makefile b/drivers/gpu/drm/panthor/Makefile
 index 111111111111..222222222222 100644
@@ -43,7 +43,7 @@ diff --git a/drivers/gpu/drm/panthor/panthor_device.c b/drivers/gpu/drm/panthor/
 index 111111111111..222222222222 100644
 --- a/drivers/gpu/drm/panthor/panthor_device.c
 +++ b/drivers/gpu/drm/panthor/panthor_device.c
-@@ -26,20 +26,38 @@
+@@ -27,20 +27,38 @@
  #include "panthor_mmu.h"
  #include "panthor_pwr.h"
  #include "panthor_sched.h"
@@ -93,7 +93,7 @@ index 111111111111..222222222222 100644
  
  	ptdev->clks.coregroup = devm_clk_get_optional(ptdev->base.dev, "coregroup");
  	if (IS_ERR(ptdev->clks.coregroup))
-@@ -223,7 +241,10 @@ int panthor_device_init(struct panthor_device *ptdev)
+@@ -224,13 +242,23 @@ int panthor_device_init(struct panthor_device *ptdev)
  	if (ret)
  		return ret;
  
@@ -105,7 +105,21 @@ index 111111111111..222222222222 100644
  	if (ret < 0) {
  		drm_err(&ptdev->base, "init power domains failed, ret=%d", ret);
  		return ret;
-@@ -233,10 +254,37 @@ int panthor_device_init(struct panthor_device *ptdev)
+ 	}
+ 
+-	ptdev->reset_control = devm_reset_control_get_optional_exclusive(ptdev->base.dev, NULL);
++	/*
++	 * Sky1 (ACPI) lists two resets, "gpu_reset" and "gpu_rcsu_reset", so
++	 * ask for the GPU one by name there instead of taking the first one.
++	 */
++	ptdev->reset_control =
++		devm_reset_control_get_optional_exclusive(ptdev->base.dev,
++							  panthor_is_sky1(ptdev) ?
++							  "gpu_reset" : NULL);
+ 	if (IS_ERR(ptdev->reset_control))
+ 		return dev_err_probe(ptdev->base.dev, PTR_ERR(ptdev->reset_control),
+ 				     "Failed to get GPU reset\n");
+@@ -239,10 +267,31 @@ int panthor_device_init(struct panthor_device *ptdev)
  	if (ret)
  		return ret;
  
@@ -113,12 +127,6 @@ index 111111111111..222222222222 100644
 -							      0, &res);
 -	if (IS_ERR(ptdev->iomem))
 -		return PTR_ERR(ptdev->iomem);
-+	if (panthor_is_sky1(ptdev)) {
-+		ret = sky1_resets_init(ptdev);
-+		if (ret)
-+			return ret;
-+	}
-+
 +	/* Sky1 uses resource 0 for RCSU, resource 1 for GPU registers.
 +	 * Other platforms use resource 0 for GPU registers.
 +	 */
@@ -147,7 +155,7 @@ index 111111111111..222222222222 100644
  
  	ptdev->phys_addr = res->start;
  
-@@ -252,9 +300,21 @@ int panthor_device_init(struct panthor_device *ptdev)
+@@ -258,9 +307,21 @@ int panthor_device_init(struct panthor_device *ptdev)
  	if (!IS_ENABLED(CONFIG_PM)) {
  		ret = panthor_device_resume(ptdev->base.dev);
  		if (ret)
@@ -159,8 +167,8 @@ index 111111111111..222222222222 100644
 +	 * Sky1 GPU power-on sequence (from CIX GPU Development Guide):
 +	 * 1. Power domain on  (done in sky1_gpu_power_on)
 +	 * 2. Clock enable      (done in panthor_device_resume via pm_runtime)
-+	 * 3. IP Reset assert
-+	 * 4. IP Reset de-assert
++	 * 3. IP Reset assert   (ptdev->reset_control, also reset on every
++	 * 4. IP Reset de-assert  resume by panthor_device_resume())
 +	 * 5. Qchannel clock gating enable
 +	 */
 +	ret = sky1_hw_power_on(ptdev);
@@ -170,7 +178,7 @@ index 111111111111..222222222222 100644
  	ret = panthor_hw_init(ptdev);
  	if (ret)
  		goto err_rpm_put;
-@@ -611,3 +671,22 @@ int panthor_device_suspend(struct device *dev)
+@@ -623,3 +684,22 @@ int panthor_device_suspend(struct device *dev)
  	atomic_set(&ptdev->pm.state, PANTHOR_DEVICE_PM_STATE_SUSPENDED);
  	return 0;
  }
@@ -205,20 +213,17 @@ index 111111111111..222222222222 100644
  #include <linux/atomic.h>
  #include <linux/io-pgtable.h>
  #include <linux/regulator/consumer.h>
-@@ -140,6 +141,12 @@ struct panthor_device {
+@@ -154,6 +155,9 @@ struct panthor_device {
  	/** @iomem: CPU mapping of the IOMEM region. */
  	void __iomem *iomem;
  
 +	/** @sky1_rcsu_reg: Sky1 RCSU register mapping (optional). */
 +	void __iomem *sky1_rcsu_reg;
 +
-+	/** @gpu_reset: Reset control for GPU (optional, Sky1). */
-+	struct reset_control *gpu_reset;
-+
  	/** @clks: GPU clocks. */
  	struct {
  		/** @core: Core clock. */
-@@ -376,6 +383,8 @@ struct panthor_file {
+@@ -390,6 +394,8 @@ struct panthor_file {
  
  int panthor_device_init(struct panthor_device *ptdev);
  void panthor_device_unplug(struct panthor_device *ptdev);
@@ -231,7 +236,7 @@ diff --git a/drivers/gpu/drm/panthor/panthor_drv.c b/drivers/gpu/drm/panthor/pan
 index 111111111111..222222222222 100644
 --- a/drivers/gpu/drm/panthor/panthor_drv.c
 +++ b/drivers/gpu/drm/panthor/panthor_drv.c
-@@ -1897,10 +1897,16 @@ static const struct acpi_device_id panthor_acpi_match[] = {
+@@ -1917,10 +1917,16 @@ static const struct acpi_device_id panthor_acpi_match[] = {
  MODULE_DEVICE_TABLE(acpi, panthor_acpi_match);
  #endif
  
@@ -272,7 +277,7 @@ diff --git a/drivers/gpu/drm/panthor/panthor_gpu.c b/drivers/gpu/drm/panthor/pan
 index 111111111111..222222222222 100644
 --- a/drivers/gpu/drm/panthor/panthor_gpu.c
 +++ b/drivers/gpu/drm/panthor/panthor_gpu.c
-@@ -165,7 +165,10 @@ int panthor_gpu_init(struct panthor_device *ptdev)
+@@ -179,7 +179,10 @@ int panthor_gpu_init(struct panthor_device *ptdev)
  	if (ret)
  		return ret;
  
@@ -288,7 +293,7 @@ diff --git a/drivers/gpu/drm/panthor/panthor_mmu.c b/drivers/gpu/drm/panthor/pan
 index 111111111111..222222222222 100644
 --- a/drivers/gpu/drm/panthor/panthor_mmu.c
 +++ b/drivers/gpu/drm/panthor/panthor_mmu.c
-@@ -3402,7 +3402,10 @@ int panthor_mmu_init(struct panthor_device *ptdev)
+@@ -3444,7 +3444,10 @@ int panthor_mmu_init(struct panthor_device *ptdev)
  	mmu->iomem = ptdev->iomem + MMU_AS_BASE;
  	ptdev->mmu = mmu;
  
@@ -305,7 +310,7 @@ new file mode 100644
 index 000000000000..111111111111
 --- /dev/null
 +++ b/drivers/gpu/drm/panthor/panthor_sky1.c
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,170 @@
 +// SPDX-License-Identifier: GPL-2.0 or MIT
 +/* Copyright 2024 Cix Technology Group Co., Ltd. */
 +
@@ -434,22 +439,6 @@ index 000000000000..111111111111
 +}
 +
 +/*
-+ * Under ACPI the reset framework has no DT bindings to look up, so use the
-+ * optional exclusive variant: NULL is returned instead of -ENOENT, and
-+ * reset_control_assert/deassert(NULL) are no-ops.
-+ */
-+int sky1_resets_init(struct panthor_device *ptdev)
-+{
-+	ptdev->gpu_reset = devm_reset_control_get_optional_exclusive(
-+				ptdev->base.dev, "gpu_reset");
-+	if (IS_ERR(ptdev->gpu_reset))
-+		return dev_err_probe(ptdev->base.dev, PTR_ERR(ptdev->gpu_reset),
-+				     "failed to get gpu_reset\n");
-+
-+	return 0;
-+}
-+
-+/*
 + * Sky1 steps 3-5 after power domain is back (probe and system resume noirq).
 + * Must not re-request MMIO; mappings are established once at probe.
 + */
@@ -460,8 +449,12 @@ index 000000000000..111111111111
 +	if (!panthor_is_sky1(ptdev))
 +		return 0;
 +
-+	if (ptdev->gpu_reset) {
-+		ret = reset_control_assert(ptdev->gpu_reset);
++	/*
++	 * ptdev->reset_control is the "gpu_reset" line, requested in
++	 * panthor_device_init().
++	 */
++	if (ptdev->reset_control) {
++		ret = reset_control_assert(ptdev->reset_control);
 +		if (ret) {
 +			dev_err(ptdev->base.dev, "GPU reset assert failed: %d\n", ret);
 +			return ret;
@@ -469,7 +462,7 @@ index 000000000000..111111111111
 +
 +		usleep_range(10, 20);
 +
-+		ret = reset_control_deassert(ptdev->gpu_reset);
++		ret = reset_control_deassert(ptdev->reset_control);
 +		if (ret) {
 +			dev_err(ptdev->base.dev, "GPU reset deassert failed: %d\n", ret);
 +			return ret;
@@ -493,7 +486,7 @@ new file mode 100644
 index 000000000000..111111111111
 --- /dev/null
 +++ b/drivers/gpu/drm/panthor/panthor_sky1.h
-@@ -0,0 +1,40 @@
+@@ -0,0 +1,34 @@
 +/* SPDX-License-Identifier: GPL-2.0 or MIT */
 +/* Copyright 2024 Cix Technology Group Co., Ltd. */
 +
@@ -507,7 +500,6 @@ index 000000000000..111111111111
 +bool panthor_is_sky1(struct panthor_device *ptdev);
 +int sky1_gpu_power_on(struct panthor_device *ptdev);
 +int sky1_hw_power_on(struct panthor_device *ptdev);
-+int sky1_resets_init(struct panthor_device *ptdev);
 +
 +#else
 +
@@ -522,11 +514,6 @@ index 000000000000..111111111111
 +}
 +
 +static inline int sky1_hw_power_on(struct panthor_device *ptdev)
-+{
-+	return 0;
-+}
-+
-+static inline int sky1_resets_init(struct panthor_device *ptdev)
 +{
 +	return 0;
 +}

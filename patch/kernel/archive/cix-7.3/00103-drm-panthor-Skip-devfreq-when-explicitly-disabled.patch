@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Karunika Choo <karunika.choo@arm.com>
+Date: Tue, 24 Nov 2026 16:19:45 +0000
+Subject: drm/panthor: Skip devfreq when explicitly disabled
+
+On Mali v15 AM systems, frequency scaling is handled outside panthor by
+the AM_GOVERNOR block, so the GPU DT node may not provide an OPP table.
+
+Add generic devfreq_disabled field to panthor_soc_data to allow
+disabling of devfreq for other use GPUs and make panthor_devfreq_init()
+return early when this flag is set. Ensure frequency can be queried
+without devfreq instance and omit drm-maxfreq-panthor from fdinfo when
+the maximum frequency is unknown.
+
+Reviewed-by: Boris Brezillon <boris.brezillon@collabora.com>
+Signed-off-by: Karunika Choo <karunika.choo@arm.com>
+Reviewed-by: Liviu Dudau <liviu.dudau@arm.com>
+Signed-off-by: Liviu Dudau <liviu.dudau@arm.com>
+Link: https://patch.msgid.link/20261124161952.1053586-8-karunika.choo@arm.com
+(cherry picked from commit 39d38736032bd43d2bec1250beaa5ee60b57a690)
+---
+ drivers/gpu/drm/panthor/panthor_devfreq.c |  9 +++++++--
+ drivers/gpu/drm/panthor/panthor_device.h  |  3 +++
+ drivers/gpu/drm/panthor/panthor_drv.c     |  5 ++++-
+ drivers/gpu/drm/panthor/panthor_hw.h      | 10 ++++++++++
+ 4 files changed, 24 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/gpu/drm/panthor/panthor_devfreq.c b/drivers/gpu/drm/panthor/panthor_devfreq.c
+index 111111111111..222222222222 100644
+--- a/drivers/gpu/drm/panthor/panthor_devfreq.c
++++ b/drivers/gpu/drm/panthor/panthor_devfreq.c
+@@ -12,6 +12,7 @@
+ 
+ #include "panthor_devfreq.h"
+ #include "panthor_device.h"
++#include "panthor_hw.h"
+ 
+ /**
+  * struct panthor_devfreq - Device frequency management
+@@ -154,6 +155,9 @@ int panthor_devfreq_init(struct panthor_device *ptdev)
+ 
+ 	ptdev->devfreq = pdevfreq;
+ 
++	if (panthor_hw_is_devfreq_disabled(ptdev))
++		return 0;
++
+ 	/*
+ 	 * The power domain associated with the GPU may have already added an
+ 	 * OPP table, complete with OPPs, as part of the platform bus
+@@ -324,9 +328,10 @@ unsigned long panthor_devfreq_get_freq(struct panthor_device *ptdev)
+ 	int ret;
+ 
+ 	if (!pdevfreq->devfreq)
+-		return 0;
++		ret = panthor_devfreq_get_cur_freq(ptdev->base.dev, &freq);
++	else
++		ret = pdevfreq->devfreq->profile->get_cur_freq(ptdev->base.dev, &freq);
+ 
+-	ret = pdevfreq->devfreq->profile->get_cur_freq(ptdev->base.dev, &freq);
+ 	if (ret)
+ 		return 0;
+ 
+diff --git a/drivers/gpu/drm/panthor/panthor_device.h b/drivers/gpu/drm/panthor/panthor_device.h
+index 111111111111..222222222222 100644
+--- a/drivers/gpu/drm/panthor/panthor_device.h
++++ b/drivers/gpu/drm/panthor/panthor_device.h
+@@ -43,6 +43,9 @@ struct panthor_soc_data {
+ 
+ 	/** @asn_hash: ASN_HASH values when asn_hash_enable is true. */
+ 	u32 asn_hash[3];
++
++	/** @devfreq_disabled: True if devfreq is handled external to Panthor */
++	bool devfreq_disabled;
+ };
+ 
+ /**
+diff --git a/drivers/gpu/drm/panthor/panthor_drv.c b/drivers/gpu/drm/panthor/panthor_drv.c
+index 111111111111..222222222222 100644
+--- a/drivers/gpu/drm/panthor/panthor_drv.c
++++ b/drivers/gpu/drm/panthor/panthor_drv.c
+@@ -1722,7 +1722,10 @@ static void panthor_gpu_show_fdinfo(struct panthor_device *ptdev,
+ 	if (ptdev->profile_mask & PANTHOR_DEVICE_PROFILING_CYCLES)
+ 		drm_printf(p, "drm-cycles-panthor:\t%llu\n", pfile->stats.cycles);
+ 
+-	drm_printf(p, "drm-maxfreq-panthor:\t%lu Hz\n", ptdev->fast_rate);
++	/* Omit the maximum frequency when it is unknown */
++	if (ptdev->fast_rate)
++		drm_printf(p, "drm-maxfreq-panthor:\t%lu Hz\n", ptdev->fast_rate);
++
+ 	drm_printf(p, "drm-curfreq-panthor:\t%lu Hz\n",
+ 		   panthor_devfreq_get_freq(ptdev));
+ }
+diff --git a/drivers/gpu/drm/panthor/panthor_hw.h b/drivers/gpu/drm/panthor/panthor_hw.h
+index 111111111111..222222222222 100644
+--- a/drivers/gpu/drm/panthor/panthor_hw.h
++++ b/drivers/gpu/drm/panthor/panthor_hw.h
+@@ -61,4 +61,14 @@ static inline bool panthor_hw_has_pwr_ctrl(struct panthor_device *ptdev)
+ 	return GPU_ARCH_MAJOR(ptdev->gpu_info.gpu_id) >= 14;
+ }
+ 
++static inline bool panthor_hw_is_devfreq_disabled(struct panthor_device *ptdev)
++{
++	const struct panthor_soc_data *data = ptdev->soc_data;
++
++	if (!data)
++		return false;
++
++	return data->devfreq_disabled;
++}
++
+ #endif /* __PANTHOR_HW_H__ */
+-- 
+Armbian
+

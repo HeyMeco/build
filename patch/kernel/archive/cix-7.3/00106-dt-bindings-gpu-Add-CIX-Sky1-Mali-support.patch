@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cunyuan Liu <cunyuan.liu@cixtech.com>
+Date: Fri, 18 Dec 2026 19:32:43 +0800
+Subject: dt-bindings: gpu: Add CIX Sky1 Mali support
+
+Describe the Mali CSF GPU on CIX Sky1. It uses core and stacks clocks,
+an external reset and a GPU power domain.
+
+Add the compatible string, resource requirements and an example.
+
+Signed-off-by: Cunyuan Liu <cunyuan.liu@cixtech.com>
+Acked-by: Conor Dooley <conor.dooley@microchip.com>
+Reviewed-by: Liviu Dudau <liviu.dudau@arm.com>
+Signed-off-by: Liviu Dudau <liviu.dudau@arm.com>
+Link: https://patch.msgid.link/20261218113245.3008548-4-cunyuan.liu@cixtech.com
+(cherry picked from commit 743b07252b8e5610714762e5dd34d30edc49f68a)
+---
+ .../devicetree/bindings/gpu/arm,mali-valhall-csf.yaml  | 51 ++++++++++
+ 1 file changed, 51 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/gpu/arm,mali-valhall-csf.yaml b/Documentation/devicetree/bindings/gpu/arm,mali-valhall-csf.yaml
+index 111111111111..222222222222 100644
+--- a/Documentation/devicetree/bindings/gpu/arm,mali-valhall-csf.yaml
++++ b/Documentation/devicetree/bindings/gpu/arm,mali-valhall-csf.yaml
+@@ -18,6 +18,7 @@ properties:
+     oneOf:
+       - items:
+           - enum:
++              - cix,sky1-mali
+               - mediatek,mt8196-mali
+               - nxp,imx95-mali            # G310
+               - rockchip,rk3588-mali
+@@ -51,6 +52,9 @@ properties:
+           - stacks
+       - const: stacks
+ 
++  resets:
++    maxItems: 1
++
+   nvmem-cells:
+     items:
+       - description: bitmask of functional shader cores
+@@ -146,6 +150,34 @@ allOf:
+         - nvmem-cells
+         - nvmem-cell-names
+         - power-domains
++  - if:
++      properties:
++        compatible:
++          contains:
++            const: cix,sky1-mali
++    then:
++      properties:
++        clocks:
++          minItems: 2
++          maxItems: 2
++        clock-names:
++          items:
++            - const: core
++            - const: stacks
++        power-domains:
++          maxItems: 1
++        power-domain-names: false
++        mali-supply: false
++        sram-supply: false
++        nvmem-cells: false
++        nvmem-cell-names: false
++      required:
++        - clock-names
++        - resets
++        - power-domains
++    else:
++      properties:
++        resets: false
+ 
+ examples:
+   - |
+@@ -196,4 +228,23 @@ examples:
+         power-domains = <&gpufreq>;
+     };
+ 
++  - |
++    #include <dt-bindings/clock/cix,sky1.h>
++    #include <dt-bindings/interrupt-controller/arm-gic.h>
++    #include <dt-bindings/reset/cix,sky1-s5-system-control.h>
++
++    gpu@15010000 {
++        compatible = "cix,sky1-mali", "arm,mali-valhall-csf";
++        reg = <0x15010000 0x480000>;
++        interrupts = <GIC_SPI 237 IRQ_TYPE_LEVEL_HIGH>,
++                     <GIC_SPI 238 IRQ_TYPE_LEVEL_HIGH>,
++                     <GIC_SPI 239 IRQ_TYPE_LEVEL_HIGH>;
++        interrupt-names = "job", "mmu", "gpu";
++        clocks = <&scmi_clk CLK_TREE_GPU_CLK_CORE>,
++                 <&scmi_clk CLK_TREE_GPU_CLK_STACKS>;
++        clock-names = "core", "stacks";
++        resets = <&s5_syscon SKY1_GPU_RESET_N>;
++        power-domains = <&smc_devpd 21>;
++    };
++
+ ...
+-- 
+Armbian
+
